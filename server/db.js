@@ -289,6 +289,103 @@ CREATE TABLE IF NOT EXISTS krs (
   updated_at TEXT DEFAULT (datetime('now')),
   UNIQUE(user_id, semester_id)
 );
+
+/* ---------- Jadwal Kuliah (Master Schedule) ---------- */
+CREATE TABLE IF NOT EXISTS class_groups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kode_kelas TEXT NOT NULL UNIQUE,           -- e.g. "TI 2024 A", "SI 2023 B"
+  nama_kelas TEXT,
+  program_id INTEGER REFERENCES programs(id) ON DELETE SET NULL,
+  semester_id INTEGER NOT NULL REFERENCES semesters(id) ON DELETE CASCADE,
+  jumlah_mahasiswa INTEGER DEFAULT 0,
+  is_active INTEGER DEFAULT 1,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS rooms (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kode_ruang TEXT NOT NULL UNIQUE,           -- e.g. "R. 201", "Lab Komputer 1"
+  nama_ruang TEXT,
+  kapasitas INTEGER DEFAULT 40,
+  gedung TEXT,
+  lantai INTEGER,
+  fasilitas TEXT,                            -- proyektor, AC, komputer, dll
+  is_active INTEGER DEFAULT 1,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS time_slots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  hari TEXT NOT NULL,                        -- Senin .. Minggu
+  jam_mulai TEXT NOT NULL,                   -- HH:MM
+  jam_selesai TEXT NOT NULL,                 -- HH:MM
+  nama_slot TEXT,                            -- e.g. "Slot 1", "Slot 2"
+  urutan INTEGER DEFAULT 0,
+  is_active INTEGER DEFAULT 1,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(hari, jam_mulai, jam_selesai)
+);
+
+CREATE TABLE IF NOT EXISTS class_schedules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  semester_id INTEGER NOT NULL REFERENCES semesters(id) ON DELETE CASCADE,
+  mata_kuliah_id INTEGER REFERENCES courses(id) ON DELETE SET NULL,
+  dosen_id INTEGER REFERENCES dosen(id) ON DELETE SET NULL,
+  class_group_id INTEGER NOT NULL REFERENCES class_groups(id) ON DELETE CASCADE,
+  room_id INTEGER REFERENCES rooms(id) ON DELETE SET NULL,
+  time_slot_id INTEGER NOT NULL REFERENCES time_slots(id) ON DELETE CASCADE,
+  sks INTEGER DEFAULT 3,
+  catatan TEXT,
+  is_published INTEGER DEFAULT 0,
+  published_at TEXT,
+  published_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS schedule_publish_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  semester_id INTEGER NOT NULL REFERENCES semesters(id) ON DELETE CASCADE,
+  total_jadwal INTEGER DEFAULT 0,
+  total_kelas INTEGER DEFAULT 0,
+  notifikasi_terkirim INTEGER DEFAULT 0,
+  published_at TEXT DEFAULT (datetime('now')),
+  published_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  catatan TEXT
+);
+
+/* ---------- Telegram reminder bot ---------- */
+CREATE TABLE IF NOT EXISTS telegram_links (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  telegram_user_id TEXT UNIQUE,
+  telegram_username TEXT,
+  telegram_chat_id TEXT,
+  link_code TEXT UNIQUE,
+  link_code_expires_at TEXT,
+  linked_at TEXT,
+  daily_agenda INTEGER DEFAULT 1,
+  deadline_alerts INTEGER DEFAULT 1,
+  exam_alerts INTEGER DEFAULT 1,
+  attendance_alerts INTEGER DEFAULT 1,
+  daily_time TEXT DEFAULT '07:00',
+  timezone TEXT DEFAULT 'Asia/Jakarta',
+  last_seen_at TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS telegram_reminder_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,                    -- daily | deadline | exam | attendance
+  ref_key TEXT NOT NULL,
+  sent_date TEXT NOT NULL,               -- YYYY-MM-DD (zona waktu pengguna)
+  created_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(user_id, kind, ref_key, sent_date)
+);
 `);
 
 /* Migrate existing DBs that predate grading weight columns */
@@ -314,6 +411,9 @@ ensureColumn('tasks', 'submission_url', 'TEXT');
 ensureColumn('tasks', 'submission_name', 'TEXT');
 ensureColumn('tasks', 'submitted_at', 'TEXT');
 
+/* Semester kampus-wide yang dikelola admin untuk penjadwalan */
+ensureColumn('semesters', 'is_campus', 'INTEGER DEFAULT 0');
+
 /* ============================================================
  * APP SETTINGS (admin dashboard)
  * ============================================================ */
@@ -328,7 +428,8 @@ const DEFAULT_APP_SETTINGS = {
   default_target_gpa: '3.50',
   announcement: '',
   site_logo: '',
-  campus_logo: ''
+  campus_logo: '',
+  telegram_enabled: '1'
 };
 
 for (const [key, value] of Object.entries(DEFAULT_APP_SETTINGS)) {

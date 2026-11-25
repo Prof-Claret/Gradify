@@ -18,6 +18,7 @@ const {
   BOOLEAN_SETTINGS, getSettings, setSettings, ensureDefaultSettings
 } = require('../utils/settings');
 const { deleteOldAvatarFile } = require('../utils/avatarSecurity');
+const { sendMessage, getLink } = require('../utils/telegram');
 const {
   getCampusLogo, setCampusLogo, deleteCampusLogo
 } = require('../utils/campusLogos');
@@ -28,6 +29,10 @@ const {
   setUserAcademic, seedPresets, migrateUserAcademicLinks
 } = require('../utils/campusCatalog');
 const { buildXiiArchive, readXiiArchive, restoreUploads } = require('../utils/xiiArchive');
+const {
+  isConfigured: isTelegramConfigured,
+  getBotUsername: getTelegramBotUsername
+} = require('../utils/telegram');
 
 const router = express.Router();
 const packageJson = require('../../package.json');
@@ -38,7 +43,12 @@ const DATA_TABLES = [
   'faculties',
   'programs',
   'users',
+  'telegram_links',
+  'telegram_reminder_log',
   'semesters',
+  'class_groups',
+  'rooms',
+  'time_slots',
   'courses',
   'tasks',
   'notes',
@@ -49,6 +59,8 @@ const DATA_TABLES = [
   'calendar_events',
   'announcements',
   'krs',
+  'class_schedules',
+  'schedule_publish_log',
   'skripsi_milestones',
   'portfolio_items',
   'app_settings',
@@ -58,8 +70,9 @@ const DATA_TABLES = [
 ];
 const RESET_SEQUENCE_TABLES = [
   'users', 'semesters', 'courses', 'tasks', 'notes', 'dosen', 'attendance', 'materials',
-  'exams', 'calendar_events', 'announcements', 'krs',
+  'exams', 'calendar_events', 'announcements', 'krs', 'telegram_reminder_log',
   'campuses', 'faculties', 'programs',
+  'class_groups', 'rooms', 'time_slots', 'class_schedules', 'schedule_publish_log',
   'skripsi_milestones', 'portfolio_items', 'campus_logos'
 ];
 
@@ -620,7 +633,11 @@ router.get('/settings', (req, res) => {
   res.json({
     settings: getSettings(),
     defaults: DEFAULT_APP_SETTINGS,
-    booleans: [...BOOLEAN_SETTINGS]
+    booleans: [...BOOLEAN_SETTINGS],
+    telegram: {
+      configured: isTelegramConfigured(),
+      bot_username: getTelegramBotUsername()
+    }
   });
 });
 
@@ -1018,6 +1035,504 @@ router.post('/database/vacuum', (req, res) => {
   const before = dbSize();
   db.exec('VACUUM');
   res.json({ ok: true, message: 'Database berhasil dioptimalkan.', before, after: dbSize() });
+});
+
+/* ============================================================
+ * JADWAL KULIAH (Admin Schedule Management)
+ * ============================================================ */
+
+/* ---------- Class Groups (Kelas) ---------- */
+router.get('/schedule/classes', requireAdmin, (req, res) => {
+  const semesterId = Number(req.query.semester_id || 0);
+  let rows;
+  if (semesterId) {
+    rows = db.prepare(`SELECT * FROM class_groups WHERE semester_id = ? ORDER BY kode_kelas`).all(semesterId);
+  } else {
+    rows = db.prepare('SELECT * FROM class_groups ORDER BY semester_id, kode_kelas').all();
+  }
+  res.json({ classes: rows });
+});
+
+router.post('/schedule/classes', requireAdmin, (req, res) => {
+  const { kode_kelas, nama_kelas, program_id, semester_id, jumlah_mahasiswa } = req.body || {};
+  if (!kode_kelas || !semester_id) {
+    return res.status(400).json({ error: 'Kode kelas dan semester wajib diisi.' });
+  }
+  try {
+    const info = db.prepare(`INSERT INTO class_groups (kode_kelas, nama_kelas, program_id, semester_id, jumlah_mahasiswa)
+      VALUES (?, ?, ?, ?, ?)`).run(kode_kelas, nama_kelas || null, program_id || null, Number(semester_id), Number(jumlah_mahasiswa || 0));
+    res.status(201).json({ id: Number(info.lastInsertRowid), message: 'Kelas berhasil ditambahkan.' });
+  } catch (err) {
+    res.status(400).json({ error: err.message.includes('UNIQUE') ? 'Kode kelas sudah ada.' : err.message });
+  }
+});
+
+router.put('/schedule/classes/:id(\\d+)', requireAdmin, (req, res) => {
+  const { kode_kelas, nama_kelas, program_id, semester_id, jumlah_mahasiswa, is_active } = req.body || {};
+  const id = Number(req.params.id);
+  const updates = [], values = [];
+  if (kode_kelas !== undefined) { updates.push('kode_kelas = ?'); values.push(kode_kelas); }
+  if (nama_kelas !== undefined) { updates.push('nama_kelas = ?'); values.push(nama_kelas); }
+  if (program_id !== undefined) { updates.push('program_id = ?'); values.push(program_id); }
+  if (semester_id !== undefined) { updates.push('semester_id = ?'); values.push(Number(semester_id)); }
+  if (jumlah_mahasiswa !== undefined) { updates.push('jumlah_mahasiswa = ?'); values.push(Number(jumlah_mahasiswa)); }
+  if (is_active !== undefined) { updates.push('is_active = ?'); values.push(is_active ? 1 : 0); }
+  if (!updates.length) return res.status(400).json({ error: 'Tidak ada data yang diubah.' });
+  updates.push('updated_at = datetime(\'now\')');
+  values.push(id);
+  try {
+    db.prepare(`UPDATE class_groups SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+    res.json({ ok: true, message: 'Kelas berhasil diperbarui.' });
+  } catch (err) {
+    res.status(400).json({ error: err.message.includes('UNIQUE') ? 'Kode kelas sudah ada.' : err.message });
+  }
+});
+
+router.delete('/schedule/classes/:id(\\d+)', requireAdmin, (req, res) => {
+  const changes = db.prepare('DELETE FROM class_groups WHERE id = ?').run(Number(req.params.id)).changes;
+  res.json({ ok: true, removed: changes > 0, message: changes > 0 ? 'Kelas berhasil dihapus.' : 'Kelas tidak ditemukan.' });
+});
+
+/* ---------- Rooms (Ruang) ---------- */
+router.get('/schedule/rooms', requireAdmin, (req, res) => {
+  const rows = db.prepare('SELECT * FROM rooms ORDER BY kode_ruang').all();
+  res.json({ rooms: rows });
+});
+
+router.post('/schedule/rooms', requireAdmin, (req, res) => {
+  const { kode_ruang, nama_ruang, kapasitas, gedung, lantai, fasilitas } = req.body || {};
+  if (!kode_ruang) return res.status(400).json({ error: 'Kode ruang wajib diisi.' });
+  try {
+    const info = db.prepare(`INSERT INTO rooms (kode_ruang, nama_ruang, kapasitas, gedung, lantai, fasilitas)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(kode_ruang, nama_ruang || null, Number(kapasitas || 0), gedung || null, lantai ? Number(lantai) : null, fasilitas || null);
+    res.status(201).json({ id: Number(info.lastInsertRowid), message: 'Ruang berhasil ditambahkan.' });
+  } catch (err) {
+    res.status(400).json({ error: err.message.includes('UNIQUE') ? 'Kode ruang sudah ada.' : err.message });
+  }
+});
+
+router.put('/schedule/rooms/:id(\\d+)', requireAdmin, (req, res) => {
+  const { kode_ruang, nama_ruang, kapasitas, gedung, lantai, fasilitas, is_active } = req.body || {};
+  const id = Number(req.params.id);
+  const updates = [], values = [];
+  if (kode_ruang !== undefined) { updates.push('kode_ruang = ?'); values.push(kode_ruang); }
+  if (nama_ruang !== undefined) { updates.push('nama_ruang = ?'); values.push(nama_ruang); }
+  if (kapasitas !== undefined) { updates.push('kapasitas = ?'); values.push(Number(kapasitas)); }
+  if (gedung !== undefined) { updates.push('gedung = ?'); values.push(gedung); }
+  if (lantai !== undefined) { updates.push('lantai = ?'); values.push(lantai ? Number(lantai) : null); }
+  if (fasilitas !== undefined) { updates.push('fasilitas = ?'); values.push(fasilitas); }
+  if (is_active !== undefined) { updates.push('is_active = ?'); values.push(is_active ? 1 : 0); }
+  if (!updates.length) return res.status(400).json({ error: 'Tidak ada data yang diubah.' });
+  updates.push('updated_at = datetime(\'now\')');
+  values.push(id);
+  try {
+    db.prepare(`UPDATE rooms SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+    res.json({ ok: true, message: 'Ruang berhasil diperbarui.' });
+  } catch (err) {
+    res.status(400).json({ error: err.message.includes('UNIQUE') ? 'Kode ruang sudah ada.' : err.message });
+  }
+});
+
+router.delete('/schedule/rooms/:id(\\d+)', requireAdmin, (req, res) => {
+  const changes = db.prepare('DELETE FROM rooms WHERE id = ?').run(Number(req.params.id)).changes;
+  res.json({ ok: true, removed: changes > 0, message: changes > 0 ? 'Ruang berhasil dihapus.' : 'Ruang tidak ditemukan.' });
+});
+
+/* ---------- Time Slots (Waktu Kuliah) ---------- */
+router.get('/schedule/time-slots', requireAdmin, (req, res) => {
+  const rows = db.prepare('SELECT * FROM time_slots ORDER BY CASE hari WHEN \'Senin\' THEN 1 WHEN \'Selasa\' THEN 2 WHEN \'Rabu\' THEN 3 WHEN \'Kamis\' THEN 4 WHEN \'Jumat\' THEN 5 WHEN \'Sabtu\' THEN 6 WHEN \'Minggu\' THEN 7 ELSE 8 END, jam_mulai').all();
+  res.json({ time_slots: rows });
+});
+
+router.post('/schedule/time-slots', requireAdmin, (req, res) => {
+  const { hari, jam_mulai, jam_selesai, nama_slot, urutan } = req.body || {};
+  if (!hari || !jam_mulai || !jam_selesai) {
+    return res.status(400).json({ error: 'Hari, jam mulai, dan jam selesai wajib diisi.' });
+  }
+  try {
+    const info = db.prepare(`INSERT INTO time_slots (hari, jam_mulai, jam_selesai, nama_slot, urutan)
+      VALUES (?, ?, ?, ?, ?)`).run(hari, jam_mulai, jam_selesai, nama_slot || null, urutan ? Number(urutan) : null);
+    res.status(201).json({ id: Number(info.lastInsertRowid), message: 'Slot waktu berhasil ditambahkan.' });
+  } catch (err) {
+    res.status(400).json({ error: err.message.includes('UNIQUE') ? 'Slot waktu sudah ada.' : err.message });
+  }
+});
+
+router.put('/schedule/time-slots/:id(\\d+)', requireAdmin, (req, res) => {
+  const { hari, jam_mulai, jam_selesai, nama_slot, urutan, is_active } = req.body || {};
+  const id = Number(req.params.id);
+  const updates = [], values = [];
+  if (hari !== undefined) { updates.push('hari = ?'); values.push(hari); }
+  if (jam_mulai !== undefined) { updates.push('jam_mulai = ?'); values.push(jam_mulai); }
+  if (jam_selesai !== undefined) { updates.push('jam_selesai = ?'); values.push(jam_selesai); }
+  if (nama_slot !== undefined) { updates.push('nama_slot = ?'); values.push(nama_slot); }
+  if (urutan !== undefined) { updates.push('urutan = ?'); values.push(Number(urutan)); }
+  if (is_active !== undefined) { updates.push('is_active = ?'); values.push(is_active ? 1 : 0); }
+  if (!updates.length) return res.status(400).json({ error: 'Tidak ada data yang diubah.' });
+  updates.push('updated_at = datetime(\'now\')');
+  values.push(id);
+  try {
+    db.prepare(`UPDATE time_slots SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+    res.json({ ok: true, message: 'Slot waktu berhasil diperbarui.' });
+  } catch (err) {
+    res.status(400).json({ error: err.message.includes('UNIQUE') ? 'Slot waktu sudah ada.' : err.message });
+  }
+});
+
+router.delete('/schedule/time-slots/:id(\\d+)', requireAdmin, (req, res) => {
+  const changes = db.prepare('DELETE FROM time_slots WHERE id = ?').run(Number(req.params.id)).changes;
+  res.json({ ok: true, removed: changes > 0, message: changes > 0 ? 'Slot waktu berhasil dihapus.' : 'Slot waktu tidak ditemukan.' });
+});
+
+/* ---------- Class Schedules (Jadwal Kuliah) ---------- */
+router.get('/schedule/schedules', requireAdmin, (req, res) => {
+  const semesterId = Number(req.query.semester_id || 0);
+  const classId = Number(req.query.class_id || 0);
+  let sql = `SELECT cs.*, cg.kode_kelas, cg.nama_kelas, c.course_name, c.course_code, d.nama AS dosen_nama,
+    r.kode_ruang, r.nama_ruang, ts.hari, ts.jam_mulai, ts.jam_selesai, ts.nama_slot
+    FROM class_schedules cs
+    LEFT JOIN class_groups cg ON cs.class_group_id = cg.id
+    LEFT JOIN courses c ON cs.mata_kuliah_id = c.id
+    LEFT JOIN dosen d ON cs.dosen_id = d.id
+    LEFT JOIN rooms r ON cs.room_id = r.id
+    LEFT JOIN time_slots ts ON cs.time_slot_id = ts.id
+    WHERE 1=1`;
+  const params = [];
+  if (semesterId) { sql += ' AND cs.semester_id = ?'; params.push(semesterId); }
+  if (classId) { sql += ' AND cs.class_group_id = ?'; params.push(classId); }
+  sql += ' ORDER BY ts.hari, ts.jam_mulai, cg.kode_kelas';
+  const rows = db.prepare(sql).all(...params);
+  res.json({ schedules: rows });
+});
+
+router.post('/schedule/schedules', requireAdmin, (req, res) => {
+  const { semester_id, mata_kuliah_id, dosen_id, class_group_id, room_id, time_slot_id, sks, catatan } = req.body || {};
+  if (!semester_id || !class_group_id || !time_slot_id) {
+    return res.status(400).json({ error: 'Semester, kelas, dan slot waktu wajib diisi.' });
+  }
+  // Cek bentrok dosen
+  if (dosen_id) {
+    const clash = db.prepare(`SELECT cs.id, cg.kode_kelas, c.course_name, ts.hari, ts.jam_mulai, ts.jam_selesai
+      FROM class_schedules cs
+      JOIN time_slots ts ON cs.time_slot_id = ts.id
+      JOIN class_groups cg ON cs.class_group_id = cg.id
+      LEFT JOIN courses c ON cs.mata_kuliah_id = c.id
+      WHERE cs.dosen_id = ? AND cs.semester_id = ? AND cs.time_slot_id = ?`).get(Number(dosen_id), Number(semester_id), Number(time_slot_id));
+    if (clash) {
+      return res.status(409).json({
+        error: 'Bentrok jadwal dosen.',
+        clash: { ...clash, dosen_id }
+      });
+    }
+  }
+  // Cek bentrok ruang
+  if (room_id) {
+    const clash = db.prepare(`SELECT cs.id, cg.kode_kelas, c.course_name, ts.hari, ts.jam_mulai, ts.jam_selesai
+      FROM class_schedules cs
+      JOIN time_slots ts ON cs.time_slot_id = ts.id
+      JOIN class_groups cg ON cs.class_group_id = cg.id
+      LEFT JOIN courses c ON cs.mata_kuliah_id = c.id
+      WHERE cs.room_id = ? AND cs.semester_id = ? AND cs.time_slot_id = ?`).get(Number(room_id), Number(semester_id), Number(time_slot_id));
+    if (clash) {
+      return res.status(409).json({
+        error: 'Bentrok jadwal ruang.',
+        clash: { ...clash, room_id }
+      });
+    }
+  }
+  // Cek bentrok kelas (sama kelas di waktu yang sama)
+  const classClash = db.prepare(`SELECT cs.id, c.course_name, d.nama AS dosen_nama, ts.hari, ts.jam_mulai, ts.jam_selesai
+    FROM class_schedules cs
+    JOIN time_slots ts ON cs.time_slot_id = ts.id
+    LEFT JOIN courses c ON cs.mata_kuliah_id = c.id
+    LEFT JOIN dosen d ON cs.dosen_id = d.id
+    WHERE cs.class_group_id = ? AND cs.semester_id = ? AND cs.time_slot_id = ?`).get(Number(class_group_id), Number(semester_id), Number(time_slot_id));
+  if (classClash) {
+    return res.status(409).json({
+      error: 'Kelas sudah memiliki jadwal pada waktu ini.',
+      clash: { ...classClash, class_group_id }
+    });
+  }
+  try {
+    const info = db.prepare(`INSERT INTO class_schedules
+      (semester_id, mata_kuliah_id, dosen_id, class_group_id, room_id, time_slot_id, sks, catatan)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      Number(semester_id), mata_kuliah_id ? Number(mata_kuliah_id) : null,
+      dosen_id ? Number(dosen_id) : null, Number(class_group_id),
+      room_id ? Number(room_id) : null, Number(time_slot_id),
+      sks ? Number(sks) : null, catatan || null);
+    res.status(201).json({ id: Number(info.lastInsertRowid), message: 'Jadwal berhasil ditambahkan.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/schedule/schedules/:id(\\d+)', requireAdmin, (req, res) => {
+  const { mata_kuliah_id, dosen_id, class_group_id, room_id, time_slot_id, sks, catatan, is_published } = req.body || {};
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM class_schedules WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Jadwal tidak ditemukan.' });
+
+  const semester_id = class_group_id !== undefined ? db.prepare('SELECT semester_id FROM class_groups WHERE id = ?').get(Number(class_group_id)).semester_id : existing.semester_id;
+  const finalDosonId = dosen_id !== undefined ? Number(dosen_id) : existing.dosen_id;
+  const finalRoomId = room_id !== undefined ? Number(room_id) : existing.room_id;
+  const finalTimeSlotId = time_slot_id !== undefined ? Number(time_slot_id) : existing.time_slot_id;
+  const finalClassId = class_group_id !== undefined ? Number(class_group_id) : existing.class_group_id;
+
+  // Cek bentrok (kecuali dirinya sendiri)
+  if (finalDosonId) {
+    const clash = db.prepare(`SELECT cs.id FROM class_schedules cs
+      WHERE cs.dosen_id = ? AND cs.semester_id = ? AND cs.time_slot_id = ? AND cs.id != ?`).get(finalDosonId, semester_id, finalTimeSlotId, id);
+    if (clash) return res.status(409).json({ error: 'Bentrok jadwal dosen.', clash });
+  }
+  if (finalRoomId) {
+    const clash = db.prepare(`SELECT cs.id FROM class_schedules cs
+      WHERE cs.room_id = ? AND cs.semester_id = ? AND cs.time_slot_id = ? AND cs.id != ?`).get(finalRoomId, semester_id, finalTimeSlotId, id);
+    if (clash) return res.status(409).json({ error: 'Bentrok jadwal ruang.', clash });
+  }
+  const classClash = db.prepare(`SELECT cs.id FROM class_schedules cs
+    WHERE cs.class_group_id = ? AND cs.semester_id = ? AND cs.time_slot_id = ? AND cs.id != ?`).get(finalClassId, semester_id, finalTimeSlotId, id);
+  if (classClash) return res.status(409).json({ error: 'Kelas sudah memiliki jadwal pada waktu ini.', clash: classClash });
+
+  const updates = [], values = [];
+  if (mata_kuliah_id !== undefined) { updates.push('mata_kuliah_id = ?'); values.push(Number(mata_kuliah_id)); }
+  if (dosen_id !== undefined) { updates.push('dosen_id = ?'); values.push(Number(dosen_id)); }
+  if (class_group_id !== undefined) { updates.push('class_group_id = ?'); values.push(Number(class_group_id)); }
+  if (room_id !== undefined) { updates.push('room_id = ?'); values.push(Number(room_id)); }
+  if (time_slot_id !== undefined) { updates.push('time_slot_id = ?'); values.push(Number(time_slot_id)); }
+  if (sks !== undefined) { updates.push('sks = ?'); values.push(Number(sks)); }
+  if (catatan !== undefined) { updates.push('catatan = ?'); values.push(catatan); }
+  if (is_published !== undefined) { updates.push('is_published = ?'); values.push(is_published ? 1 : 0); }
+  if (!updates.length) return res.status(400).json({ error: 'Tidak ada data yang diubah.' });
+  updates.push('updated_at = datetime(\'now\')');
+  values.push(id);
+  db.prepare(`UPDATE class_schedules SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+  res.json({ ok: true, message: 'Jadwal berhasil diperbarui.' });
+});
+
+router.delete('/schedule/schedules/:id(\\d+)', requireAdmin, (req, res) => {
+  const changes = db.prepare('DELETE FROM class_schedules WHERE id = ?').run(Number(req.params.id)).changes;
+  res.json({ ok: true, removed: changes > 0, message: changes > 0 ? 'Jadwal berhasil dihapus.' : 'Jadwal tidak ditemukan.' });
+});
+
+/* ---------- Conflict Check ---------- */
+router.get('/schedule/conflicts', requireAdmin, (req, res) => {
+  const semesterId = Number(req.query.semester_id || 0);
+  if (!semesterId) return res.status(400).json({ error: 'Semester wajib diisi.' });
+  const conflicts = [];
+  // Dosen bentrok
+  const dosenClash = db.prepare(`SELECT cs.id, cg.kode_kelas, c.course_name, d.nama AS dosen_nama, ts.hari, ts.jam_mulai, ts.jam_selesai
+    FROM class_schedules cs
+    JOIN time_slots ts ON cs.time_slot_id = ts.id
+    JOIN class_groups cg ON cs.class_group_id = cg.id
+    LEFT JOIN courses c ON cs.mata_kuliah_id = c.id
+    LEFT JOIN dosen d ON cs.dosen_id = d.id
+    WHERE cs.semester_id = ? AND cs.dosen_id IS NOT NULL
+    GROUP BY cs.dosen_id, cs.time_slot_id
+    HAVING COUNT(*) > 1`).all(semesterId);
+  // Actually group by doesn't give individual rows; do simpler pairwise check per slot
+  const dosenSlotRows = db.prepare(`SELECT cs.id, cg.kode_kelas, c.course_name, d.nama AS dosen_nama, ts.hari, ts.jam_mulai, ts.jam_selesai
+    FROM class_schedules cs
+    JOIN time_slots ts ON cs.time_slot_id = ts.id
+    JOIN class_groups cg ON cs.class_group_id = cg.id
+    LEFT JOIN courses c ON cs.mata_kuliah_id = c.id
+    LEFT JOIN dosen d ON cs.dosen_id = d.id
+    WHERE cs.semester_id = ? AND cs.dosen_id IS NOT NULL
+    ORDER BY cs.dosen_id, ts.hari, ts.jam_mulai`).all(semesterId);
+  const dosenMap = new Map();
+  for (const r of dosenSlotRows) {
+    const key = `${r.dosen_id}|${r.time_slot_id}`;
+    if (!dosenMap.has(key)) dosenMap.set(key, []);
+    dosenMap.get(key).push(r);
+  }
+  for (const [key, rows] of dosenMap) {
+    if (rows.length > 1) conflicts.push({ type: 'dosen', rows });
+  }
+  // Ruang bentrok
+  const roomSlotRows = db.prepare(`SELECT cs.id, cg.kode_kelas, c.course_name, r.kode_ruang, ts.hari, ts.jam_mulai, ts.jam_selesai
+    FROM class_schedules cs
+    JOIN time_slots ts ON cs.time_slot_id = ts.id
+    JOIN class_groups cg ON cs.class_group_id = cg.id
+    LEFT JOIN courses c ON cs.mata_kuliah_id = c.id
+    LEFT JOIN rooms r ON cs.room_id = r.id
+    WHERE cs.semester_id = ? AND cs.room_id IS NOT NULL
+    ORDER BY cs.room_id, ts.hari, ts.jam_mulai`).all(semesterId);
+  const roomMap = new Map();
+  for (const r of roomSlotRows) {
+    const key = `${r.room_id}|${r.time_slot_id}`;
+    if (!roomMap.has(key)) roomMap.set(key, []);
+    roomMap.get(key).push(r);
+  }
+  for (const [key, rows] of roomMap) {
+    if (rows.length > 1) conflicts.push({ type: 'ruang', rows });
+  }
+  // Kelas bentrok
+  const classSlotRows = db.prepare(`SELECT cs.id, c.course_name, d.nama AS dosen_nama, ts.hari, ts.jam_mulai, ts.jam_selesai
+    FROM class_schedules cs
+    JOIN time_slots ts ON cs.time_slot_id = ts.id
+    JOIN class_groups cg ON cs.class_group_id = cg.id
+    LEFT JOIN courses c ON cs.mata_kuliah_id = c.id
+    LEFT JOIN dosen d ON cs.dosen_id = d.id
+    WHERE cs.semester_id = ?
+    ORDER BY cs.class_group_id, ts.hari, ts.jam_mulai`).all(semesterId);
+  const classMap = new Map();
+  for (const r of classSlotRows) {
+    const key = `${r.class_group_id}|${r.time_slot_id}`;
+    if (!classMap.has(key)) classMap.set(key, []);
+    classMap.get(key).push(r);
+  }
+  for (const [key, rows] of classMap) {
+    if (rows.length > 1) conflicts.push({ type: 'kelas', rows });
+  }
+  res.json({ conflicts, total: conflicts.reduce((s, c) => s + c.rows.length, 0) });
+});
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+/* ---------- Publish Schedule ---------- */
+router.post('/schedule/publish', requireAdmin, async (req, res) => {
+  const { semester_id } = req.body || {};
+  if (!semester_id) return res.status(400).json({ error: 'Semester wajib diisi.' });
+  const semesterId = Number(semester_id);
+
+  const semesterInfo = db.prepare('SELECT semester_number, academic_year FROM semesters WHERE id = ?').get(semesterId);
+  if (!semesterInfo) return res.status(404).json({ error: 'Semester tidak ditemukan.' });
+
+  const schedules = db.prepare(`SELECT cs.*, cg.kode_kelas, cg.nama_kelas, c.course_name, d.nama AS dosen_nama,
+    r.kode_ruang, ts.hari, ts.jam_mulai, ts.jam_selesai, ts.nama_slot
+    FROM class_schedules cs
+    JOIN class_groups cg ON cs.class_group_id = cg.id
+    LEFT JOIN courses c ON cs.mata_kuliah_id = c.id
+    LEFT JOIN dosen d ON cs.dosen_id = d.id
+    LEFT JOIN rooms r ON cs.room_id = r.id
+    LEFT JOIN time_slots ts ON cs.time_slot_id = ts.id
+    WHERE cs.semester_id = ?`).all(semesterId);
+
+  if (!schedules.length) return res.status(400).json({ error: 'Belum ada jadwal untuk semester ini.' });
+
+  const now = new Date().toISOString();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare(`UPDATE class_schedules SET is_published = 1, published_at = ?, published_by = ? WHERE semester_id = ?`)
+      .run(now, req.user.id, semesterId);
+    const info = db.prepare(`INSERT INTO schedule_publish_log (semester_id, total_jadwal, total_kelas, published_by, catatan)
+      VALUES (?, ?, ?, ?, ?)`).run(semesterId, schedules.length, new Set(schedules.map(s => s.class_group_id)).size, req.user.id, 'Publish jadwal kuliah');
+    db.exec('COMMIT');
+
+    // --- Kirim notifikasi Telegram ke mahasiswa yang terkait ---
+    let notifSent = 0;
+    let notifFailed = 0;
+    try {
+      const linkedUsers = db.prepare(`
+        SELECT u.id, u.full_name, t.telegram_chat_id
+        FROM telegram_links t
+        JOIN users u ON u.id = t.user_id
+        WHERE t.telegram_chat_id IS NOT NULL
+      `).all();
+
+      const semesterLabel = `${semesterInfo.semester_number} ${semesterInfo.academic_year}`;
+      const msgLines = [
+        '📅 <b>Jadwal Kuliah Baru Telah Diterbitkan!</b>',
+        '',
+        `Semester: ${escapeHtml(semesterLabel)}`,
+        `Total mata kuliah: ${schedules.length}`,
+        `Kelas: ${new Set(schedules.map(s => s.kode_kelas)).size}`,
+        '',
+        'Buka aplikasi Gradify untuk melihat jadwal lengkap Anda.',
+        '',
+        'Perintah bot: /hariini · /deadline · /ujian · /status'
+      ];
+
+      for (const u of linkedUsers) {
+        try {
+          await sendMessage(u.telegram_chat_id, msgLines.join('\n'));
+          notifSent++;
+        } catch {
+          notifFailed++;
+        }
+      }
+    } catch {
+      // Telegram notifikasi bersifat best-effort, jangan gagalkan publish
+    }
+
+    res.json({
+      ok: true,
+      message: 'Jadwal berhasil dipublikasikan.',
+      published: schedules.length,
+      kelas: new Set(schedules.map(s => s.class_group_id)).size,
+      log_id: Number(info.lastInsertRowid),
+      notifikasi: { terkirim: notifSent, gagal: notifFailed }
+    });
+  } catch (err) {
+    db.exec('ROLLBACK');
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/* ---------- Unpublish ---------- */
+router.post('/schedule/unpublish', requireAdmin, (req, res) => {
+  const { semester_id } = req.body || {};
+  if (!semester_id) return res.status(400).json({ error: 'Semester wajib diisi.' });
+  const changes = db.prepare(`UPDATE class_schedules SET is_published = 0, published_at = NULL, published_by = NULL WHERE semester_id = ?`)
+    .run(Number(semester_id)).changes;
+  res.json({ ok: true, unpublished: changes, message: changes > 0 ? 'Jadwal diunpublish.' : 'Tidak ada jadwal yang diubah.' });
+});
+
+/* ---------- Semester Kampus (untuk Penjadwalan) ---------- */
+router.get('/schedule/semesters', requireAdmin, (req, res) => {
+  const rows = db.prepare(`SELECT s.*, u.full_name AS created_by_name
+    FROM semesters s
+    LEFT JOIN users u ON s.user_id = u.id
+    WHERE s.is_campus = 1
+    ORDER BY s.semester_number, s.academic_year`).all();
+  res.json({ semesters: rows });
+});
+
+router.post('/schedule/semesters', requireAdmin, (req, res) => {
+  const { semester_number, academic_year, is_active } = req.body || {};
+  if (!semester_number || !academic_year) {
+    return res.status(400).json({ error: 'Nomor semester dan tahun akademik wajib diisi.' });
+  }
+  try {
+    const info = db.prepare(`INSERT INTO semesters (user_id, semester_number, academic_year, is_active, is_campus)
+      VALUES (?, ?, ?, ?, 1)`).run(req.user.id, Number(semester_number), academic_year, is_active ? 1 : 0);
+    res.status(201).json({ id: Number(info.lastInsertRowid), message: 'Semester kampus berhasil ditambahkan.' });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.put('/schedule/semesters/:id(\\d+)', requireAdmin, (req, res) => {
+  const { semester_number, academic_year, is_active } = req.body || {};
+  const id = Number(req.params.id);
+  const updates = [], values = [];
+  if (semester_number !== undefined) { updates.push('semester_number = ?'); values.push(Number(semester_number)); }
+  if (academic_year !== undefined) { updates.push('academic_year = ?'); values.push(academic_year); }
+  if (is_active !== undefined) { updates.push('is_active = ?'); values.push(is_active ? 1 : 0); }
+  if (!updates.length) return res.status(400).json({ error: 'Tidak ada data yang diubah.' });
+  values.push(id);
+  try {
+    db.prepare(`UPDATE semesters SET ${updates.join(', ')} WHERE id = ? AND is_campus = 1`).run(...values);
+    res.json({ ok: true, message: 'Semester kampus berhasil diperbarui.' });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/schedule/semesters/:id(\\d+)', requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  // Cek apakah masih digunakan oleh class_groups atau class_schedules
+  const used = db.prepare('SELECT COUNT(*) AS c FROM class_groups WHERE semester_id = ?').get(id).c;
+  if (used > 0) {
+    return res.status(400).json({ error: 'Semester masih digunakan oleh data kelas. Hapus kelas terlebih dahulu.' });
+  }
+  const changes = db.prepare('DELETE FROM semesters WHERE id = ? AND is_campus = 1').run(id).changes;
+  res.json({ ok: true, removed: changes > 0, message: changes > 0 ? 'Semester kampus berhasil dihapus.' : 'Semester tidak ditemukan.' });
 });
 
 module.exports = router;

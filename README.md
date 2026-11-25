@@ -29,6 +29,15 @@ Gradify adalah aplikasi akademik all-in-one untuk mahasiswa yang menggabungkan p
 - **E-Learning** — unggah materi kuliah berupa file (PDF/dokumen/spreadsheet/presentasi/gambar/ZIP, maks 20 MB) atau tautan, jadwal ujian UTS/UAS/Quiz/Remedial, dan pengumuman kampus.
 - **SIAK** — status KRS per semester (draft/diajukan/disetujui), kalender akademik, dan ringkasan studi per semester.
 
+### Pengingat Telegram
+
+- Hubungkan akun Telegram dari halaman **Profil** menggunakan kode 8 karakter (berlaku 15 menit).
+- Preferensi per pengguna: agenda harian, pengingat deadline, jadwal ujian, dan peringatan presensi.
+- Atur jam agenda dan zona waktu sendiri (default `Asia/Jakarta`, `07:00`).
+- Perintah bot: `/start`, `/stop`, `/hariini`, `/deadline`, `/ujian`, `/presensi`, `/status`, `/bantuan`.
+- Bot memakai **long polling** (tanpa webhook/public URL), hanya merespons **private chat**, dan dapat dimatikan administrator dari dashboard.
+- Token bot hanya dibaca dari environment `TELEGRAM_BOT_TOKEN`; tidak pernah disimpan di database atau dikirim ke frontend.
+
 ### Catatan dan Kehidupan Mahasiswa
 
 - Catatan Markdown per mata kuliah.
@@ -56,6 +65,7 @@ Fitur khusus muncul di sidebar sesuai program studi mahasiswa. Mahasiswa tidak d
 - Statistik website, pengguna aktif, aktivitas terbaru, dan informasi sistem.
 - Pengaturan situs: nama, tagline, email dukungan, pengumuman global, registrasi, kampus custom, dan target IPK default.
 - Mode pemeliharaan dengan pesan khusus; dashboard admin tetap dapat diakses.
+- Toggle global **Telegram Reminder**; token bot tetap diatur melalui environment server.
 - Backup database ke JSON atau SQLite, restore dari file `.json`, `.db`, atau `.sqlite`, serta backup otomatis sebelum import.
 - **Export / Import Data (.xii)** — satu file arsip portabel berisi seluruh database (akun, nilai, tugas, catatan, pengaturan) dan semua upload (foto avatar, logo, lampiran tugas, materi kuliah).
 - Optimasi database dengan `VACUUM` dan pengelolaan backup otomatis.
@@ -146,6 +156,86 @@ File `.xii` adalah container ZIP dengan isi:
 
 Import `.xii` hanya dapat dilakukan administrator, maksimal 250 MB, memvalidasi checksum dan path file, serta hanya memulihkan file yang sesuai pola nama resmi Gradify.
 
+## Pengingat Telegram (Opsional)
+
+Gradify dapat mengirim pengingat akademik melalui bot Telegram. Fitur ini sepenuhnya opsional: jika token tidak diatur, aplikasi tetap berjalan normal dan halaman Profil hanya menampilkan status “belum dikonfigurasi”.
+
+### 1. Membuat bot Telegram
+
+1. Buka [@BotFather](https://t.me/BotFather) di Telegram.
+2. Kirim `/newbot`, ikuti instruksi, lalu simpan token bot.
+3. Opsional: kirim `/setcommands` untuk mendaftarkan daftar perintah.
+
+### 2. Konfigurasi environment
+
+```bash
+export TELEGRAM_BOT_TOKEN="123456789:ABCdef..."
+export TELEGRAM_BOT_USERNAME="NamaBotAnda"   # opsional
+export TELEGRAM_POLLING="1"                    # 0 = matikan polling
+export TELEGRAM_REMINDER_TZ="Asia/Jakarta"
+export TELEGRAM_DAILY_TIME="07:00"
+npm start
+```
+
+| Variabel | Wajib | Default | Keterangan |
+| --- | --- | --- | --- |
+| `TELEGRAM_BOT_TOKEN` | Ya, untuk mengaktifkan | — | Token dari BotFather. Tidak disimpan di database. |
+| `TELEGRAM_BOT_USERNAME` | Tidak | diambil via `getMe` | Username bot tanpa `@`, dipakai untuk deep link. |
+| `TELEGRAM_POLLING` | Tidak | `1` | `0` menonaktifkan long polling; pengingat terjadwal tetap berjalan. |
+| `TELEGRAM_REMINDER_TZ` | Tidak | `Asia/Jakarta` | Zona waktu default pengguna. |
+| `TELEGRAM_DAILY_TIME` | Tidak | `07:00` | Jam default agenda harian. |
+| `TELEGRAM_DEADLINE_TIME` | Tidak | `20:00` | Jam pengingat deadline. |
+| `TELEGRAM_EXAM_TIME` | Tidak | `08:00` | Jam pengingat ujian. |
+| `TELEGRAM_ATTENDANCE_TIME` | Tidak | `08:00` | Jam peringatan presensi (khusus Senin). |
+| `TELEGRAM_TICK_MS` | Tidak | `60000` | Interval pengecekan pengingat (minimum 10 detik). |
+| `TELEGRAM_API_BASE` | Tidak | `https://api.telegram.org` | Khusus pengujian/mocking; jangan diubah untuk produksi. |
+
+### 3. Menghubungkan akun
+
+1. Login ke Gradify, buka menu **Profil**.
+2. Pada kartu **Telegram Reminder**, klik **Hubungkan Telegram**.
+3. Kirim perintah `/start KODE` (kode 8 karakter, berlaku 15 menit) ke bot.
+4. Halaman Profil akan otomatis berubah menjadi terhubung. Atur preferensi dan zona waktu di kartu yang sama.
+
+### 4. Perintah bot
+
+| Perintah | Fungsi |
+| --- | --- |
+| `/start KODE` | Menghubungkan akun Gradify dengan Telegram. |
+| `/stop` | Memutuskan akun Telegram dari Gradify. |
+| `/hariini` | Agenda kuliah, tugas, dan ujian hari ini. |
+| `/deadline` | Tugas yang jatuh tempo dalam 3 hari (termasuk terlambat). |
+| `/ujian` | Jadwal ujian dalam 3 hari ke depan. |
+| `/presensi` | Mata kuliah dengan kehadiran di bawah 75%. |
+| `/status` | Status akun dan preferensi pengingat. |
+| `/bantuan` | Daftar perintah dan cara menghubungkan akun. |
+
+### 5. Jadwal pengingat
+
+- **Agenda harian** — setiap hari pada `daily_time` pengguna (default `07:00`).
+- **Deadline** — pukul `20:00` jika ada tugas dalam 3 hari ke depan.
+- **Ujian** — pukul `08:00` jika ada ujian dalam 3 hari ke depan.
+- **Presensi** — setiap Senin pukul `08:00` jika ada mata kuliah dengan kehadiran di bawah 75%.
+- Setiap pengingat dicatat di `telegram_reminder_log` agar tidak terkirim dua kali pada hari yang sama.
+
+### 6. Keamanan dan perilaku
+
+- Token bot hanya dibaca dari environment; tidak pernah masuk database atau respons API.
+- Bot hanya merespons **private chat** dan mengabaikan grup/channel.
+- Kode tautan 8 karakter, berlaku 15 menit, dan satu akun Telegram hanya dapat terhubung ke satu akun Gradify.
+- Seluruh konten pengguna di-escape sebelum dikirim dengan parse mode HTML.
+- Administrator dapat mematikan fitur kapan saja melalui **Pengaturan → Telegram Reminder**.
+- Tanpa `TELEGRAM_BOT_TOKEN`, tidak ada polling maupun scheduler yang dijalankan.
+- Tabel `telegram_links` dan `telegram_reminder_log` ikut dalam backup JSON/SQLite dan arsip `.xii`.
+
+### 7. Test
+
+```bash
+node --test test/telegram.test.js
+```
+
+Test menggunakan database sementara, `TELEGRAM_POLLING=0`, dan fungsi pengirim palsu sehingga **tidak memanggil API Telegram asli**.
+
 ## API Utama
 
 | Kelompok | Path | Keterangan |
@@ -159,6 +249,7 @@ Import `.xii` hanya dapat dilakukan administrator, maksimal 250 MB, memvalidasi 
 | Kehidupan | `/api/life/*` | Anggaran, skripsi, dan portfolio |
 | Admin | `/api/admin/*` | Setup/login admin, statistik, pengguna, kampus/fakultas/prodi, pemetaan fitur, pengaturan, dan backup/restore |
 | Export/Import `.xii` | `GET /api/admin/database/export-xii`, `POST /api/admin/database/import-xii` | Arsip `.xii` berisi database + seluruh upload (maks. 250 MB); admin-only |
+| Telegram | `/api/telegram/*` | Status, pembuatan kode tautan, putuskan akun, preferensi pengingat, dan kirim pesan tes |
 
 Contoh pemeriksaan kesehatan aplikasi:
 
@@ -189,6 +280,7 @@ Gradify/
 │   │   └── ...
 │   └── utils/
 │       ├── settings.js
+│       ├── telegram.js
 │       └── xiiArchive.js
 ├── test/
 ├── data/
@@ -301,6 +393,7 @@ Cocok untuk aplikasi yang ingin online 24 jam tanpa repot mengelola sistem opera
 3. Buka tab **Settings** $\rightarrow$ **Variables**, lalu tambahkan:
    - `PORT`: `3000`
    - `NODE_VERSION`: `22`
+   - Opsional untuk Telegram: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_REMINDER_TZ`
 4. **PENTING: Pasang Persistent Volume** agar database SQLite tidak hilang saat redeploy:
    - Tambahkan **Volume** pada service Gradify.
    - Set **Mount Path** ke: `/app/data`
@@ -331,10 +424,16 @@ npm install --omit=dev
 
 #### 3. Jalankan Aplikasi dengan PM2 (Background Process)
 ```bash
+# Opsional: aktifkan bot Telegram sebelum start
+export TELEGRAM_BOT_TOKEN="123456789:ABCdef..."
+export TELEGRAM_BOT_USERNAME="NamaBotAnda"
+
 pm2 start server/index.js --name "gradify"
 pm2 save
 pm2 startup
 ```
+
+Jika token diubah di kemudian hari, jalankan `pm2 restart gradify --update-env`.
 
 #### 4. Konfigurasi Nginx Reverse Proxy
 Buat file konfigurasi Nginx:

@@ -8,6 +8,7 @@ export const subtitle = () => 'Metadata mahasiswa, foto profil aman, semester ak
 export async function render(main, ctx) {
   const { api } = ctx;
   const u = ctx.user;
+  const tg = await api.get('/api/telegram/status').then(r => r.telegram).catch(() => null);
 
   const currentAvatarHtml = u.avatar_url
     ? `<img id="pf-avatar-current-img" src="${esc(u.avatar_url)}" alt="${esc(u.full_name)}" class="w-16 h-16 rounded-2xl object-cover border-2 border-indigo-400 shadow-sm" onerror="this.outerHTML='<div class=\\'w-16 h-16 rounded-2xl bg-indigo-100 flex items-center justify-center text-3xl\\'>${esc(u.avatar_emoji || '🎓')}</div>'" />`
@@ -155,6 +156,8 @@ export async function render(main, ctx) {
         </div>
       </div>
 
+      ${telegramCard(tg)}
+
       <!-- Student ID Card shortcut -->
       <div class="bg-gradient-to-r from-indigo-700 via-indigo-600 to-violet-600 rounded-2xl border border-indigo-500/30 shadow-sm p-5 text-white">
         <div class="flex items-start justify-between gap-3">
@@ -194,6 +197,7 @@ export async function render(main, ctx) {
   </div>`;
 
   injectStyles();
+  bindTelegramHandlers(api);
 
   /* ---------- avatar emoji picker ---------- */
   let avatar = u.avatar_emoji || '🎓';
@@ -341,6 +345,266 @@ export async function render(main, ctx) {
     localStorage.removeItem('gradify_token');
     window.location.reload();
   });
+}
+
+/* ============================================================
+ * TELEGRAM REMINDER CARD
+ * ============================================================ */
+function tgToggle(name, checked, label, description) {
+  return `
+    <label class="flex items-start gap-2 text-xs">
+      <input type="checkbox" name="${name}" ${checked ? 'checked' : ''} class="mt-0.5 accent-sky-600" />
+      <span class="min-w-0">
+        <b class="text-slate-700">${label}</b>
+        <span class="block text-[10px] text-slate-400">${description}</span>
+      </span>
+    </label>`;
+}
+
+function tzOptions(current) {
+  const zones = ['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura', 'Asia/Singapore', 'UTC'];
+  if (current && !zones.includes(current)) zones.unshift(current);
+  return zones.map(z => `<option value="${esc(z)}" ${z === current ? 'selected' : ''}>${esc(z)}</option>`).join('');
+}
+
+function tgUnlinkButton() {
+  return `<button id="tg-unlink-btn" type="button" class="w-full mt-2 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-semibold py-2 rounded-xl text-xs transition">🔌 Putuskan Akun Telegram</button>`;
+}
+
+function telegramCard(tg) {
+  const configured = !!tg?.configured;
+  const enabled = !!tg?.enabled;
+  const linked = !!tg?.linked;
+  const prefs = tg?.preferences || {};
+  const botLabel = tg?.bot_username ? `@${tg.bot_username}` : 'bot Gradify';
+
+  let body = '';
+
+  if (!tg) {
+    body = `
+      <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 text-[11px] text-slate-600">
+        ℹ️ Status Telegram tidak tersedia saat ini. Coba muat ulang halaman.
+      </div>`;
+  } else if (!configured) {
+    body = `
+      <div class="bg-amber-50 border border-amber-200 rounded-xl p-3 text-[11px] text-amber-800">
+        ⚠️ Fitur Telegram belum dikonfigurasi. Administrator perlu mengatur
+        <code class="font-mono">TELEGRAM_BOT_TOKEN</code> di server.
+      </div>
+      ${linked ? tgUnlinkButton() : ''}`;
+  } else if (!enabled) {
+    body = `
+      <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 text-[11px] text-slate-600">
+        ⏸️ Fitur pengingat Telegram sedang dinonaktifkan oleh administrator.
+      </div>
+      ${linked ? tgUnlinkButton() : ''}`;
+  } else if (!linked) {
+    body = `
+      <p class="text-xs text-slate-500 mb-3">
+        Hubungkan akun Telegram untuk menerima agenda harian, pengingat deadline,
+        jadwal ujian, dan peringatan presensi.
+      </p>
+      <button id="tg-link-btn" type="button" class="w-full bg-sky-600 hover:bg-sky-700 text-white font-semibold py-2.5 rounded-xl text-sm transition">
+        🔗 Hubungkan Telegram
+      </button>
+      <div id="tg-link-panel" class="hidden mt-3"></div>
+      <details class="mt-3 text-[11px] text-slate-500">
+        <summary class="cursor-pointer font-semibold text-slate-600">Cara menghubungkan</summary>
+        <ol class="list-decimal list-inside mt-2 space-y-1">
+          <li>Klik tombol di atas untuk membuat kode 8 karakter.</li>
+          <li>Buka ${esc(botLabel)} di Telegram.</li>
+          <li>Kirim <code class="font-mono bg-slate-100 px-1 rounded">/start KODE</code>.</li>
+          <li>Halaman ini akan otomatis memperbarui status.</li>
+        </ol>
+      </details>`;
+  } else {
+    body = `
+      <div class="flex items-center gap-3 bg-emerald-50 border border-emerald-200 rounded-xl p-3 mb-3">
+        <span class="text-2xl">✅</span>
+        <div class="min-w-0">
+          <p class="text-xs font-bold text-emerald-800">Terhubung ke Telegram</p>
+          <p class="text-[11px] text-emerald-700 truncate">@${esc(tg.telegram_username || 'pengguna')}</p>
+        </div>
+      </div>
+      <form id="tg-prefs-form" class="space-y-2.5">
+        ${tgToggle('daily_agenda', prefs.daily_agenda, 'Agenda harian', 'Jadwal kuliah, tugas & ujian hari ini.')}
+        ${tgToggle('deadline_alerts', prefs.deadline_alerts, 'Pengingat deadline', 'Tugas yang jatuh tempo dalam 3 hari.')}
+        ${tgToggle('exam_alerts', prefs.exam_alerts, 'Pengingat ujian', 'Jadwal ujian dalam 3 hari ke depan.')}
+        ${tgToggle('attendance_alerts', prefs.attendance_alerts, 'Peringatan presensi', 'Kehadiran di bawah 75% (dikirim Senin).')}
+        <div class="grid grid-cols-2 gap-2">
+          <div><label class="g-lbl">Jam agenda</label><input type="time" name="daily_time" value="${esc(prefs.daily_time || '07:00')}" class="g-inp" /></div>
+          <div><label class="g-lbl">Zona waktu</label><select name="timezone" class="g-inp">${tzOptions(prefs.timezone)}</select></div>
+        </div>
+        <button class="w-full bg-sky-600 hover:bg-sky-700 text-white font-semibold py-2 rounded-xl text-xs transition">💾 Simpan Preferensi</button>
+      </form>
+      <div class="flex gap-2 mt-2">
+        <button id="tg-test-btn" type="button" class="flex-1 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 font-semibold py-2 rounded-xl text-xs transition">📨 Kirim Tes</button>
+        <button id="tg-unlink-btn" type="button" class="flex-1 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-semibold py-2 rounded-xl text-xs transition">🔌 Putuskan</button>
+      </div>
+      <details class="mt-3 text-[11px] text-slate-500">
+        <summary class="cursor-pointer font-semibold text-slate-600">Perintah bot</summary>
+        <p class="mt-2 leading-relaxed">
+          <code>/hariini</code> · <code>/deadline</code> · <code>/ujian</code> ·
+          <code>/presensi</code> · <code>/status</code> · <code>/stop</code> · <code>/bantuan</code>
+        </p>
+      </details>`;
+  }
+
+  let badgeText = 'Belum terhubung';
+  let badgeClass = 'bg-slate-100 text-slate-500 border border-slate-200';
+  if (!tg) {
+    badgeText = 'Tidak tersedia';
+  } else if (!configured) {
+    badgeText = 'Belum dikonfigurasi';
+    badgeClass = 'bg-amber-50 text-amber-700 border border-amber-200';
+  } else if (!enabled) {
+    badgeText = 'Nonaktif';
+  } else if (linked) {
+    badgeText = 'Aktif';
+    badgeClass = 'bg-emerald-50 text-emerald-700 border border-emerald-200';
+  }
+
+  return `
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+      <div class="flex items-center justify-between mb-3">
+        <div class="flex items-center gap-2">
+          <span class="text-xl">🤖</span>
+          <h3 class="font-bold text-slate-800">Telegram Reminder</h3>
+        </div>
+        <span class="inline-flex items-center gap-1 text-[10px] font-semibold ${badgeClass} px-2 py-0.5 rounded-full">
+          ${badgeText}
+        </span>
+      </div>
+      ${body}
+    </div>`;
+}
+
+function bindTelegramHandlers(api) {
+  const linkBtn = document.getElementById('tg-link-btn');
+  if (linkBtn) {
+    linkBtn.addEventListener('click', async () => {
+      linkBtn.disabled = true;
+      const original = linkBtn.innerHTML;
+      linkBtn.innerHTML = '⏳ Membuat kode…';
+      try {
+        const res = await api.post('/api/telegram/link', {});
+        const panel = document.getElementById('tg-link-panel');
+        panel.classList.remove('hidden');
+        panel.innerHTML = `
+          <div class="bg-sky-50 border border-sky-200 rounded-xl p-3 text-xs text-sky-900">
+            <p class="font-bold mb-1">Kode tautan Anda</p>
+            <div class="flex items-center gap-2">
+              <code class="text-lg font-mono font-extrabold tracking-widest bg-white border border-sky-200 rounded-lg px-3 py-1">${esc(res.code)}</code>
+              <button id="tg-copy-code" type="button" class="text-[11px] font-semibold text-sky-700 hover:underline">Salin</button>
+            </div>
+            <p class="mt-2 text-[11px]">Buka ${res.bot_username ? `<b>@${esc(res.bot_username)}</b>` : 'bot Gradify'} di Telegram, lalu kirim:</p>
+            <p class="mt-1"><code class="font-mono bg-white border border-sky-200 rounded px-2 py-1">/start ${esc(res.code)}</code></p>
+            ${res.deep_link ? `<a href="${esc(res.deep_link)}" target="_blank" rel="noopener" class="inline-block mt-2 bg-sky-600 text-white font-semibold px-3 py-1.5 rounded-lg text-[11px]">Buka Telegram →</a>` : ''}
+            <p class="mt-2 text-[10px] text-sky-700">Kode berlaku 15 menit. Halaman ini akan memperbarui status otomatis.</p>
+          </div>`;
+
+        document.getElementById('tg-copy-code')?.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(res.code);
+            toast('Kode disalin.');
+          } catch {
+            toast('Gagal menyalin. Salin kode secara manual.', 'error');
+          }
+        });
+
+        linkBtn.classList.add('hidden');
+
+        const started = Date.now();
+        const timer = setInterval(async () => {
+          if (!document.getElementById('tg-link-panel')) {
+            clearInterval(timer);
+            return;
+          }
+          if (Date.now() - started > 15 * 60 * 1000) {
+            clearInterval(timer);
+            toast('Kode tautan sudah kedaluwarsa. Muat ulang halaman untuk membuat kode baru.', 'error');
+            return;
+          }
+          try {
+            const st = await api.get('/api/telegram/status');
+            if (st.telegram?.linked) {
+              clearInterval(timer);
+              toast('Telegram berhasil terhubung! 🎉');
+              setTimeout(() => window.location.reload(), 700);
+            }
+          } catch { /* abaikan error polling */ }
+        }, 3000);
+      } catch (err) {
+        toast(err.message, 'error');
+        linkBtn.disabled = false;
+        linkBtn.innerHTML = original;
+      }
+    });
+  }
+
+  const prefsForm = document.getElementById('tg-prefs-form');
+  if (prefsForm) {
+    prefsForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(prefsForm);
+      const btn = prefsForm.querySelector('button');
+      const original = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = '⏳ Menyimpan…';
+      try {
+        await api.put('/api/telegram/preferences', {
+          daily_agenda: prefsForm.querySelector('[name="daily_agenda"]').checked,
+          deadline_alerts: prefsForm.querySelector('[name="deadline_alerts"]').checked,
+          exam_alerts: prefsForm.querySelector('[name="exam_alerts"]').checked,
+          attendance_alerts: prefsForm.querySelector('[name="attendance_alerts"]').checked,
+          daily_time: fd.get('daily_time'),
+          timezone: fd.get('timezone')
+        });
+        toast('Preferensi Telegram disimpan ✅');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = original;
+      }
+    });
+  }
+
+  const testBtn = document.getElementById('tg-test-btn');
+  if (testBtn) {
+    testBtn.addEventListener('click', async () => {
+      testBtn.disabled = true;
+      const original = testBtn.innerHTML;
+      testBtn.innerHTML = '⏳ Mengirim…';
+      try {
+        const res = await api.post('/api/telegram/test', {});
+        toast(res.message || 'Pesan tes dikirim.');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        testBtn.disabled = false;
+        testBtn.innerHTML = original;
+      }
+    });
+  }
+
+  const unlinkBtn = document.getElementById('tg-unlink-btn');
+  if (unlinkBtn) {
+    unlinkBtn.addEventListener('click', async () => {
+      if (!confirm('Putuskan akun Telegram dari Gradify? Anda tidak akan menerima pengingat lagi.')) return;
+      unlinkBtn.disabled = true;
+      unlinkBtn.textContent = '⏳ Memutuskan…';
+      try {
+        const res = await api.del('/api/telegram/link');
+        toast(res.message || 'Akun Telegram diputuskan.');
+        setTimeout(() => window.location.reload(), 500);
+      } catch (err) {
+        toast(err.message, 'error');
+        unlinkBtn.disabled = false;
+        unlinkBtn.textContent = '🔌 Putuskan';
+      }
+    });
+  }
 }
 
 const injectStyles = () => {

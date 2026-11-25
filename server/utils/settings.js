@@ -6,7 +6,8 @@ const { db, DEFAULT_APP_SETTINGS } = require('../db');
 const BOOLEAN_SETTINGS = new Set([
   'registration_enabled',
   'maintenance_mode',
-  'allow_custom_campus'
+  'allow_custom_campus',
+  'telegram_enabled'
 ]);
 
 function getSettings() {

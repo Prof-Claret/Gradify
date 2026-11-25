@@ -16,8 +16,9 @@
 | 3 | Panel Admin: Kelola Kampus, Fakultas & Prodi | ⬜ Belum mulai | 🔴 Tinggi | Setelah #1 |
 | 4 | **Presensi, Tugas Upload, E-Learning & SIAK** | ✅ Selesai | 🔴 Tinggi | Selesai |
 | 5 | **Export / Import Data (.xii)** | ✅ Selesai | 🔴 Tinggi | Selesai |
+| 6 | **Telegram Reminder Bot** | ✅ Selesai | 🟡 Sedang | Selesai |
 
-> 📝 Catatan: daftar #4 dan seterusnya akan diisi setelah fitur #1–#3 selesai.
+> 📝 Catatan: fitur #4–#6 sudah selesai. Fitur #1–#3 masih dalam roadmap.
 
 ---
 
@@ -535,4 +536,47 @@ File `.xii` adalah container ZIP dengan isi:
 
 ---
 
-_Dokumen ini akan diperbarui seiring progres. Terakhir diperbarui: 20 November 2026._
+# ✅ Feature #6 — Telegram Reminder Bot
+
+**Status:** ✅ Selesai
+
+## Tujuan
+
+Mengirim pengingat akademik melalui bot Telegram: agenda harian, deadline tugas, jadwal ujian, dan peringatan presensi, dengan preferensi per mahasiswa.
+
+## 6.1 Database
+
+- `telegram_links` — tautan akun, username/chat Telegram, kode tautan, preferensi, jam agenda, zona waktu.
+- `telegram_reminder_log` — dedupe pengingat per user/jenis/hari.
+- Setting global `telegram_enabled` (default `1`) di `app_settings`.
+
+## 6.2 Modul & API
+
+- `server/utils/telegram.js` — konfigurasi, long polling, pembuat pesan, scheduler, penanganan perintah.
+- `server/routes/telegram.js` — `GET /status`, `POST /link`, `DELETE /link`, `PUT /preferences`, `POST /test`.
+- Bot hanya merespons private chat; token hanya dari `TELEGRAM_BOT_TOKEN`.
+
+## 6.3 Perintah Bot
+
+`/start KODE`, `/stop`, `/hariini`, `/deadline`, `/ujian`, `/presensi`, `/status`, `/bantuan`.
+
+## 6.4 UI
+
+- Kartu **Telegram Reminder** di halaman Profil: hubungkan akun, kode tautan + deep link, preferensi, tes, putuskan.
+- Toggle global di **Pengaturan** dashboard admin, lengkap dengan status konfigurasi token.
+
+## 6.5 Jadwal
+
+- Agenda harian mengikuti `daily_time` pengguna (default `07:00`).
+- Deadline `20:00`, ujian `08:00`, presensi Senin `08:00`.
+- Zona waktu default `Asia/Jakarta`; dapat diubah per pengguna.
+- Log dedupe mencegah pengingat yang sama terkirim dua kali pada hari yang sama.
+
+## 6.6 Test
+
+- 10 test baru di `test/telegram.test.js`: status, link/unlink, validasi preferensi, message builder, dedupe, perintah bot, chat grup, dan graceful degradation.
+- Total **45 test lulus**.
+
+---
+
+_Dokumen ini akan diperbarui seiring progres. Terakhir diperbarui: 25 November 2026._

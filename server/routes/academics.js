@@ -826,4 +826,37 @@ router.get('/student-card', (req, res) => {
   });
 });
 
+/* ============================================================
+ * JADWAL KULIAH (Student View)
+ * ============================================================ */
+/* GET /api/academics/schedule — jadwal terbit untuk semester aktif mahasiswa */
+router.get('/schedule', requireAuth, (req, res) => {
+  const userId = req.user.id;
+  const activeSemester = db.prepare('SELECT * FROM semesters WHERE user_id = ? AND is_active = 1 ORDER BY semester_number DESC LIMIT 1').get(userId);
+  if (!activeSemester) {
+    return res.json({ schedule: [], semester: null, message: 'Belum ada semester aktif.' });
+  }
+
+  // Jadwal dicocokkan berdasarkan nomor & tahun akademik (bukan row ID semester,
+  // karena jadwal admin disimpan di semester milik admin, sedangkan mahasiswa punya
+  // baris semester sendiri dengan atribut yang sama).
+  const schedules = db.prepare(`SELECT cs.*, cg.kode_kelas, cg.nama_kelas, c.course_code, c.course_name,
+    d.nama AS dosen_nama, r.kode_ruang, r.nama_ruang, ts.hari, ts.jam_mulai, ts.jam_selesai, ts.nama_slot
+    FROM class_schedules cs
+    JOIN class_groups cg ON cs.class_group_id = cg.id
+    JOIN semesters s ON cs.semester_id = s.id
+    LEFT JOIN courses c ON cs.mata_kuliah_id = c.id
+    LEFT JOIN dosen d ON cs.dosen_id = d.id
+    LEFT JOIN rooms r ON cs.room_id = r.id
+    LEFT JOIN time_slots ts ON cs.time_slot_id = ts.id
+    WHERE s.semester_number = ? AND s.academic_year = ? AND cs.is_published = 1
+    ORDER BY ts.hari, ts.jam_mulai`).all(activeSemester.semester_number, activeSemester.academic_year);
+
+  res.json({
+    schedule: schedules,
+    semester: { id: activeSemester.id, semester_number: activeSemester.semester_number, academic_year: activeSemester.academic_year },
+    total: schedules.length
+  });
+});
+
 module.exports = router;

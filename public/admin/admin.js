@@ -307,6 +307,7 @@ const TABS = {
   dashboard: { icon: '📊', label: 'Dashboard', subtitle: 'Ringkasan kondisi website & database' },
   users: { icon: '👥', label: 'Pengguna', subtitle: 'Kelola akun mahasiswa dan administrator' },
   academic: { icon: '🏫', label: 'Kampus & Prodi', subtitle: 'Kelola kampus, fakultas, prodi & fitur per prodi' },
+  schedule: { icon: '📅', label: 'Jadwal Kuliah', subtitle: 'Data master, penjadwalan, publikasi & distribusi jadwal' },
   data: { icon: '📦', label: 'Export / Import Data', subtitle: 'Arsip .xii: database, akun, foto, dan seluruh upload' },
   backup: { icon: '💾', label: 'Backup & Restore', subtitle: 'Ekspor, impor, dan amankan database' },
   settings: { icon: '⚙️', label: 'Pengaturan', subtitle: 'Identitas situs, akses, dan pemeliharaan' }
@@ -332,6 +333,7 @@ function renderShell() {
         <p class="a-nav-label mt-4">Manajemen</p>
         ${navItem('users')}
         ${navItem('academic')}
+        ${navItem('schedule')}
         <p class="a-nav-label mt-4">Sistem</p>
         ${navItem('data')}
         ${navItem('backup')}
@@ -415,6 +417,7 @@ async function navigateTab(tab) {
     if (tab === 'dashboard') await loadDashboard();
     else if (tab === 'users') await loadUsers(state.usersPage, state.usersSearch);
     else if (tab === 'academic') await loadAcademic();
+    else if (tab === 'schedule') await loadSchedule();
     else if (tab === 'data') await loadDataArchive();
     else if (tab === 'backup') await loadBackup();
     else await loadSettings();
@@ -1460,10 +1463,466 @@ async function loadBackup() {
 }
 
 /* ============================================================
+ * JADWAL KULIAH
+ * ============================================================ */
+async function loadSchedule() {
+  const main = document.getElementById('admin-main');
+
+  // Fetch campus semesters, master data
+  const [semestersData, classesData, roomsData, slotsData, schedulesData, conflictsData] = await Promise.all([
+    request('/api/admin/schedule/semesters'),
+    request('/api/admin/schedule/classes'),
+    request('/api/admin/schedule/rooms'),
+    request('/api/admin/schedule/time-slots'),
+    request('/api/admin/schedule/schedules?semester_id=0'),
+    request('/api/admin/schedule/schedules?semester_id=0')
+  ]);
+
+  const semesters = semestersData.semesters || [];
+
+  const escHtml = (v) => esc(v ?? '');
+
+  const renderTable = (title, icon, columns, rows, rowActions, emptyMsg) => `
+    <div class="a-card p-4 mb-5">
+      <div class="flex items-center justify-between mb-3">
+        <div class="flex items-center gap-2">
+          <span class="text-xl">${icon}</span>
+          <h3 class="font-bold text-slate-800">${escHtml(title)}</h3>
+        </div>
+        ${rowActions.add ? `<button data-action="${rowActions.addAction}" class="a-btn a-btn-primary text-xs">${iconAdd} Tambah</button>` : ''}
+      </div>
+      ${!rows || rows.length === 0
+        ? `<div class="bg-slate-50 rounded-xl p-6 text-center"><p class="text-slate-500 text-xs">${emptyMsg || 'Belum ada data.'}</p></div>`
+        : `<div class="overflow-x-auto"><table class="w-full text-left border-collapse">
+            <thead><tr>${columns.map(c => `<th class="border border-slate-200 bg-slate-50 px-3 py-2 text-[10px] font-semibold text-slate-500 uppercase">${escHtml(c)}</th>`).join('')}<th class="border border-slate-200 bg-slate-50 px-3 py-2 text-[10px] font-semibold text-slate-500 uppercase">Aksi</th></tr></thead>
+            <tbody>${rows.map((r, i) => `
+              <tr class="border-b border-slate-100 hover:bg-slate-50">
+                ${columns.map(c => `<td class="border border-slate-200 px-3 py-2 text-xs text-slate-700 truncate max-w-[200px]">${escHtml(r[c] ?? '')}</td>`).join('')}
+                <td class="border border-slate-200 px-3 py-2">
+                  ${rowActions.actions ? rowActions.actions(r).join('') : ''}
+                </td>
+              </tr>
+            `).join('')}</tbody>
+          </table></div>`
+      }
+    </div>`;
+
+  const iconAdd = '➕';
+
+  const scheduleTabHtml = `
+    <div class="space-y-5">
+      <!-- Header -->
+      <div class="a-card p-5 bg-gradient-to-r from-indigo-600 to-indigo-700 text-white rounded-xl shadow-lg">
+        <div class="flex items-center justify-between">
+          <div>
+            <p class="text-indigo-100 text-[11px] uppercase tracking-widest font-semibold">📅 Jadwal Kuliah</p>
+            <h2 class="text-xl font-extrabold mt-1">Penjadwalan &amp; Publikasi Jadwal</h2>
+            <p class="text-indigo-200 text-xs mt-1">Kelola data master, buat jadwal, deteksi bentrok, dan distribusikan ke mahasiswa.</p>
+          </div>
+          <span class="bg-white/20 backdrop-blur px-3 py-1 rounded-full text-xs font-semibold border border-white/30">
+            Admin Mode
+          </span>
+        </div>
+      </div>
+
+      <!-- Semester Selector -->
+      <div class="a-card p-4">
+        <div class="flex items-center gap-3">
+          <label class="text-xs font-semibold text-slate-700">Pilih Semester:</label>
+          <select id="sched-semester" class="a-input flex-1" disabled>
+            <option value="">Memuat semester…</option>
+          </select>
+          <button id="sched-add-semester" class="a-btn a-btn-light text-xs">➕ Tambah Semester</button>
+          <button id="sched-refresh" class="a-btn a-btn-light text-xs">↻ Segarkan</button>
+        </div>
+        <p class="text-[10px] text-slate-500 mt-2">Pilih semester kampus untuk mengelola jadwal kuliah.</p>
+      </div>
+
+      <!-- Content loaded after semester selected -->
+      <div id="sched-content"></div>
+    </div>`;
+
+  main.innerHTML = scheduleTabHtml;
+
+  // Populate semester selector
+  const semSelect = document.getElementById('sched-semester');
+  semSelect.disabled = false;
+  semSelect.innerHTML = '<option value="">-- Pilih Semester Kampus --</option>' +
+    semesters.map(s => `<option value="${s.id}">${esc(s.semester_number)} ${esc(s.academic_year)}${s.is_active ? '' : ' (nonaktif)'}</option>`).join('');
+
+  semSelect.addEventListener('change', async (e) => {
+    const sid = Number(e.target.value);
+    if (!sid) {
+      document.getElementById('sched-content').innerHTML = '';
+      return;
+    }
+    await renderScheduleContent(sid);
+  });
+
+  document.getElementById('sched-refresh').addEventListener('click', async () => {
+    const sid = Number(semSelect.value);
+    if (sid) await renderScheduleContent(sid);
+  });
+
+  document.getElementById('sched-add-semester').addEventListener('click', async () => {
+    const semester_number = prompt('Masukkan nomor semester (contoh: 1):');
+    if (semester_number === null || !semester_number.trim()) return;
+    const academic_year = prompt('Masukkan tahun akademik (contoh: Ganjil 2026/2027):');
+    if (academic_year === null || !academic_year.trim()) return;
+    try {
+      await request('/api/admin/schedule/semesters', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          semester_number: Number(semester_number.trim()),
+          academic_year: academic_year.trim(),
+          is_active: 1
+        })
+      });
+      toast('Semester kampus berhasil ditambahkan.');
+      // Refresh semester list
+      const semData = await request('/api/admin/schedule/semesters');
+      semSelect.innerHTML = '<option value="">-- Pilih Semester Kampus --</option>' +
+        (semData.semesters || []).map(s => `<option value="${s.id}">${esc(s.semester_number)} ${esc(s.academic_year)}${s.is_active ? '' : ' (nonaktif)'}</option>`).join('');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+async function renderScheduleContent(semesterId) {
+  const main = document.getElementById('sched-content');
+  const [classes, rooms, slots, schedules, conflicts] = await Promise.all([
+    request(`/api/admin/schedule/classes?semester_id=${semesterId}`),
+    request('/api/admin/schedule/rooms'),
+    request('/api/admin/schedule/time-slots'),
+    request(`/api/admin/schedule/schedules?semester_id=${semesterId}`),
+    request(`/api/admin/schedule/conflicts?semester_id=${semesterId}`)
+  ]);
+
+  const hariOrder = { Senin: 1, Selasa: 2, Rabu: 3, Kamis: 4, Jumat: 5, Sabtu: 6, Minggu: 7 };
+  const sortedSlots = (slots.time_slots || []).sort((a, b) => (hariOrder[a.hari] || 99) - (hariOrder[b.hari] || 99) || a.jam_mulai.localeCompare(b.jam_mulai));
+
+  const optionTags = (arr, valField, labelField, selectedId) =>
+    (arr || []).map(r => `<option value="${r[valField]}" ${r[valField] == selectedId ? 'selected' : ''}>${esc(r[labelField] || '')}</option>`).join('');
+
+  const renderActionButtons = (id, published) => `
+    <div class="flex gap-1">
+      <button data-edit-sched="${id}" class="a-btn a-btn-light text-xs p-1.5" title="Edit">✏️</button>
+      <button data-del-sched="${id}" class="a-btn a-btn-light text-rose-500 text-xs p-1.5" title="Hapus">🗑️</button>
+    </div>`;
+
+  const schedRows = (schedules.schedules || []).map(s => ({
+    id: s.id,
+    kode_kelas: s.kode_kelas || '',
+    course: `${esc(s.course_code || '')} ${esc(s.course_name || '')}`.trim() || '—',
+    dosen: esc(s.dosen_nama || '—'),
+    room: esc(s.kode_ruang || '—'),
+    hari: esc(s.hari || '—'),
+    waktu: esc(`${s.jam_mulai || ''}–${s.jam_selesai || ''}`).replace('–', '–') || '—',
+    slot: esc(s.nama_slot || '—'),
+    sks: esc(s.sks || '—'),
+    published: s.is_published ? '✅' : '⏳',
+    actions: renderActionButtons(s.id, s.is_published)
+  }));
+
+  const contentHtml = `
+    <!-- Data Master -->
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-5">
+      <div class="lg:col-span-1">
+        ${renderTable('Kelas (Class Groups)', '🏫',
+          ['kode_kelas', 'nama_kelas', 'jumlah_mahasiswa'],
+          classes.classes || [],
+          {
+            add: true, addAction: 'add-class',
+            actions: (r) => `
+              <button data-edit-class="${r.id}" class="a-btn a-btn-light text-xs p-1" title="Edit">✏️</button>
+              <button data-del-class="${r.id}" class="a-btn a-btn-light text-rose-500 text-xs p-1" title="Hapus">🗑️</button>`
+          },
+          'Belum ada kelas. Tambahkan terlebih dahulu.')}
+      </div>
+      <div class="lg:col-span-1">
+        ${renderTable('Ruang', '🏢',
+          ['kode_ruang', 'nama_ruang', 'kapasitas'],
+          rooms.rooms || [],
+          {
+            add: true, addAction: 'add-room',
+            actions: (r) => `
+              <button data-edit-room="${r.id}" class="a-btn a-btn-light text-xs p-1" title="Edit">✏️</button>
+              <button data-del-room="${r.id}" class="a-btn a-btn-light text-rose-500 text-xs p-1" title="Hapus">🗑️</button>`
+          },
+          'Belum ada ruang.' )}
+      </div>
+      <div class="lg:col-span-1">
+        ${renderTable('Waktu / Slot', '🕐',
+          ['hari', 'jam_mulai', 'jam_selesai', 'nama_slot'],
+          slots.time_slots || [],
+          {
+            add: true, addAction: 'add-slot',
+            actions: (r) => `
+              <button data-edit-slot="${r.id}" class="a-btn a-btn-light text-xs p-1" title="Edit">✏️</button>
+              <button data-del-slot="${r.id}" class="a-btn a-btn-light text-rose-500 text-xs p-1" title="Hapus">🗑️</button>`
+          },
+          'Belum ada slot waktu.' )}
+      </div>
+    </div>
+
+    <!-- Jadwal List -->
+    <div class="a-card p-5">
+      <div class="flex items-center justify-between mb-4">
+        <div>
+          <h3 class="font-bold text-slate-800">📋 Daftar Jadwal — Semester ${semesterId}</h3>
+          <p class="text-[11px] text-slate-500">Deteksi bentrok otomatis per dosen, ruang, dan kelas.</p>
+        </div>
+        <button data-action="add-sched" class="a-btn a-btn-primary">➕ Tambah Jadwal</button>
+      </div>
+
+      <!-- Conflict Alert -->
+      ${conflicts.conflicts && conflicts.conflicts.length > 0
+        ? `<div class="bg-rose-50 border border-rose-200 rounded-xl p-4 mb-4">
+            <h4 class="text-rose-800 font-bold text-sm mb-2">⚠️ Terdapat ${conflicts.conflicts.length} bentrok jadwal</h4>
+            <ul class="text-sm text-rose-700 space-y-1">
+              ${conflicts.conflicts.map(c => `<li>${esc(c.type.toUpperCase())}: ${c.rows.length} entri bentrok pada waktu yang sama</li>`).join('')}
+            </ul>
+            <button data-action="fix-conflicts" class="a-btn a-btn-light text-xs mt-3">🔧 Lihat detail bentrok</button>
+          </div>`
+        : `<div class="bg-emerald-50 border border-emerald-200 rounded-xl p-4 mb-4">
+            <h4 class="text-emerald-800 font-bold text-sm">✅ Tidak ada bentrok jadwal</h4>
+            <p class="text-emerald-700 text-sm mt-1">Semua jadwal bebas dari bentrok dosen, ruang, dan kelas.</p>
+          </div>`
+      }
+
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr>
+              ${['Kelas', 'Mata Kuliah', 'Dosen', 'Ruang', 'Hari', 'Waktu', 'SKS', 'Status', 'Aksi'].map(c => `<th class="border border-slate-200 bg-slate-50 px-3 py-2 text-[10px] font-semibold text-slate-500 uppercase">${c}</th>`).join('')}
+            </tr>
+          </thead>
+          <tbody>
+            ${schedRows.map(r => `
+              <tr class="border-b border-slate-100 hover:bg-slate-50">
+                <td class="border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700">${r.kode_kelas}</td>
+                <td class="border border-slate-200 px-3 py-2 text-xs text-slate-700 truncate max-w-[200px]">${r.course}</td>
+                <td class="border border-slate-200 px-3 py-2 text-xs text-slate-700">${r.dosen}</td>
+                <td class="border border-slate-200 px-3 py-2 text-xs text-slate-700">${r.room}</td>
+                <td class="border border-slate-200 px-3 py-2 text-xs text-slate-700">${r.hari}</td>
+                <td class="border border-slate-200 px-3 py-2 text-xs text-slate-700">${r.waktu}</td>
+                <td class="border border-slate-200 px-3 py-2 text-xs text-slate-700">${r.sks}</td>
+                <td class="border border-slate-200 px-3 py-2 text-xs text-slate-700">${r.published}</td>
+                <td class="border border-slate-200 px-3 py-2">${r.actions}</td>
+              </tr>
+            `).join('') || `<tr><td colspan="9" class="border border-slate-200 px-3 py-6 text-center text-slate-500 text-xs">Belum ada jadwal untuk semester ini.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Add Jadwal Form (Modal-ish) -->
+    <div id="sched-add-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center">
+      <div class="absolute inset-0 bg-black/40 backdrop-blur-sm" id="sched-modal-backdrop"></div>
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-6 relative z-10">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="font-bold text-slate-800">Tambah Jadwal</h3>
+          <button id="sched-modal-close" class="text-slate-500 hover:text-rose-600">✕</button>
+        </div>
+        <form id="sched-add-form" class="space-y-3">
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-500">Kelas</label>
+              <select name="class_group_id" class="a-input w-full" required>
+                <option value="">-- Pilih Kelas --</option>
+                ${optionTags(classes.classes || [], 'id', 'kode_kelas')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-500">Mata Kuliah</label>
+              <select name="mata_kuliah_id" class="a-input w-full">
+                <option value="">-- Pilih Mata Kuliah (opsional) --</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-500">Dosen</label>
+              <select name="dosen_id" class="a-input w-full">
+                <option value="">-- Pilih Dosen (opsional) --</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-500">Ruang</label>
+              <select name="room_id" class="a-input w-full">
+                <option value="">-- Pilih Ruang (opsional) --</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-500">Slot Waktu</label>
+              <select name="time_slot_id" class="a-input w-full" required>
+                <option value="">-- Pilih Slot --</option>
+                ${optionTags(slots.time_slots || [], 'id', 'nama_slot || (hari + " " + jam_mulai + "-" + jam_selesai)')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-500">SKS</label>
+              <input name="sks" type="number" class="a-input w-full" placeholder="3" min="1" max="6">
+            </div>
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-500">Catatan</label>
+            <textarea name="catatan" rows="2" class="a-input w-full" placeholder="Catatan tambahan..."></textarea>
+          </div>
+          <div class="flex justify-end gap-2 mt-4">
+            <button type="button" id="sched-modal-cancel" class="a-btn a-btn-light text-xs">Batal</button>
+            <button type="submit" class="a-btn a-btn-primary text-xs">Simpan Jadwal</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Publish / Distribusi -->
+    <div class="a-card p-5 mt-6 bg-gradient-to-r from-emerald-600 to-emerald-700 text-white rounded-xl shadow-lg">
+      <div class="flex items-center gap-3 mb-4">
+        <span class="text-2xl">📢</span>
+        <h3 class="font-bold text-lg">Publikasi &amp; Distribusi Jadwal</h3>
+      </div>
+      <p class="text-emerald-100 text-sm mb-4">Saat dipublikasikan, jadwal akan tersedia untuk mahasiswa dan notifikasi dikirim lewat Telegram ke akun yang sudah terhubung.</p>
+      <div class="flex gap-3">
+        <button data-action="publish-sched" class="a-btn a-btn-primary flex-1">🚀 Publikasikan Jadwal</button>
+        <button data-action="unpublish-sched" class="a-btn a-btn-light flex-1">⏸️ Unpublish</button>
+      </div>
+    </div>
+  `;
+
+  main.innerHTML = contentHtml;
+
+  // Wire up add form
+  const modal = document.getElementById('sched-add-modal');
+  const modalClose = document.getElementById('sched-modal-close');
+  const modalBackdrop = document.getElementById('sched-modal-backdrop');
+  const modalCancel = document.getElementById('sched-modal-cancel');
+  const addForm = document.getElementById('sched-add-form');
+
+  const openModal = () => { modal.classList.remove('hidden'); };
+  const closeModal = () => { modal.classList.add('hidden'); };
+
+  document.querySelectorAll('[data-action="add-sched"]').forEach(btn => btn.addEventListener('click', openModal));
+  modalClose.addEventListener('click', closeModal);
+  modalBackdrop.addEventListener('click', closeModal);
+  modalCancel.addEventListener('click', closeModal);
+
+  addForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = addForm.querySelector('button[type="submit"]');
+    btn.disabled = true;
+    btn.textContent = '⏳ Menyimpan…';
+    try {
+      const fd = new FormData(addForm);
+      const body = {
+        semester_id: semesterId,
+        class_group_id: Number(fd.get('class_group_id')),
+        mata_kuliah_id: fd.get('mata_kuliah_id') ? Number(fd.get('mata_kuliah_id')) : null,
+        dosen_id: fd.get('dosen_id') ? Number(fd.get('dosen_id')) : null,
+        room_id: fd.get('room_id') ? Number(fd.get('room_id')) : null,
+        time_slot_id: Number(fd.get('time_slot_id')),
+        sks: fd.get('sks') ? Number(fd.get('sks')) : null,
+        catatan: fd.get('catatan') || null
+      };
+      const res = await request('/api/admin/schedule/schedules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      toast('Jadwal berhasil ditambahkan.');
+      closeModal();
+      addForm.reset();
+      await renderScheduleContent(semesterId);
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Simpan Jadwal';
+    }
+  });
+
+  // Edit/Delete handlers
+  document.querySelectorAll('[data-edit-sched]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.editSched;
+      toast('Edit jadwal akan segera tersedia.', 'info');
+    });
+  });
+  document.querySelectorAll('[data-del-sched]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.delSched;
+      if (!confirm('Hapus jadwal ini?')) return;
+      try {
+        await request(`/api/admin/schedule/schedules/${id}`, { method: 'DELETE' });
+        toast('Jadwal dihapus.');
+        await renderScheduleContent(semesterId);
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  });
+
+  // Publish/Unpublish
+  document.querySelectorAll('[data-action="publish-sched"]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('Publikasikan jadwal semester ini? Mahasiswa akan menerima notifikasi Telegram.')) return;
+      try {
+        const res = await request('/api/admin/schedule/publish', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ semester_id: semesterId })
+        });
+        toast(`✅ ${res.message} (${res.published} jadwal, ${res.notifikasi?.terkirim ?? 0} notifikasi terkirim).`);
+        await renderScheduleContent(semesterId);
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  });
+  document.querySelectorAll('[data-action="unpublish-sched"]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('Unpublish jadwal semester ini?')) return;
+      try {
+        await request('/api/admin/schedule/unpublish', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ semester_id: semesterId })
+        });
+        toast('Jadwal diunpublish.');
+        await renderScheduleContent(semesterId);
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  });
+
+  // Data master CRUD (kelas, ruang, slot) - simple add
+  async function setupCrud(apiPath, listSelector, addAction, addLabel, fieldsFn) {
+    document.querySelectorAll(`[data-action="${addAction}"]`).forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const values = {};
+        for (const [label, input] of Object.entries(fieldsFn())) {
+          values[input] = prompt(`Masukkan ${label}:`);
+          if (values[input] === null) return;
+        }
+        try {
+          await request(apiPath, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(values)
+          });
+          toast(`${addLabel} berhasil ditambahkan.`);
+          await renderScheduleContent(semesterId);
+        } catch (err) { toast(err.message, 'error'); }
+      });
+    });
+  }
+}
+
+/* ============================================================
  * SETTINGS
  * ============================================================ */
 async function loadSettings() {
-  const [{ settings: s }, { campuses }] = await Promise.all([
+  const [{ settings: s, telegram: tg }, { campuses }] = await Promise.all([
     request('/api/admin/settings'),
     request('/api/admin/campuses')
   ]);
@@ -1662,6 +2121,18 @@ async function loadSettings() {
         </div>
       </section>
 
+      <section class="a-card p-5 space-y-4">
+        <h3 class="font-extrabold text-slate-800">🤖 Telegram Reminder</h3>
+        <p class="text-xs text-slate-500">Kirim agenda harian, pengingat deadline, jadwal ujian, dan peringatan presensi lewat bot Telegram.</p>
+        ${toggle('telegram_enabled', s.telegram_enabled === '1', 'Aktifkan fitur Telegram', 'Jika dimatikan, bot tidak merespons dan pengingat berhenti dikirim.')}
+        <div class="bg-slate-50 border ${tg?.configured ? 'border-emerald-200 text-emerald-700' : 'border-amber-200 text-amber-700'} rounded-xl p-3 text-[11px]">
+          ${tg?.configured
+            ? `✅ Token bot terkonfigurasi${tg.bot_username ? ` — <b>@${esc(tg.bot_username)}</b>` : ''}.`
+            : '⚠️ Token bot belum dikonfigurasi. Set <code class="font-mono">TELEGRAM_BOT_TOKEN</code> di environment server, lalu restart.'}
+        </div>
+        <p class="text-[10px] text-slate-400">Token hanya dibaca dari environment dan tidak disimpan di database.</p>
+      </section>
+
       <section class="a-card p-5 flex flex-col justify-between">
         <div>
           <h3 class="font-extrabold text-slate-800">💾 Simpan Pengaturan</h3>
@@ -1715,6 +2186,7 @@ async function loadSettings() {
           allow_custom_campus: form.querySelector('[name="allow_custom_campus"]').checked,
           maintenance_mode: form.querySelector('[name="maintenance_mode"]').checked,
           maintenance_message: fd.get('maintenance_message'),
+          telegram_enabled: form.querySelector('[name="telegram_enabled"]').checked,
           default_target_gpa: fd.get('default_target_gpa')
         }
       });

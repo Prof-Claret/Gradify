@@ -130,6 +130,7 @@ export const routes = {
   dashboard:    { module: '/js/views/dashboard.js',  group: null,  icon: '📊', label: 'Dashboard', featureKey: 'dashboard' },
   semesters:    { module: '/js/views/semesters.js',  group: 'Akademik', icon: '🗓️', label: 'Kelola Semester', featureKey: 'semesters' },
   courses:      { module: '/js/views/courses.js',    group: 'Akademik', icon: '📚', label: 'Mata Kuliah', featureKey: 'courses' },
+  schedule:     { module: '/js/views/schedule.js',    group: 'Akademik', icon: '📅', label: 'Jadwal Kuliah', featureKey: 'schedule' },
   notes:        { module: '/js/views/notes.js',      group: 'Akademik', icon: '📝', label: 'Catatan', featureKey: 'notes' },
   gpa:          { module: '/js/views/gpa.js',        group: 'Akademik', icon: '🎯', label: 'IPK & Transkrip', featureKey: 'gpa' },
   'student-card': { module: '/js/views/student-card.js', group: 'Akademik', icon: '🪪', label: 'Kartu Mahasiswa', featureKey: 'student-card' },
@@ -151,7 +152,7 @@ export const routes = {
 };
 
 const CORE_FEATURE_KEYS = new Set([
-  'dashboard', 'semesters', 'courses', 'notes', 'gpa', 'student-card',
+  'dashboard', 'semesters', 'courses', 'schedule', 'notes', 'gpa', 'student-card',
   'calculator', 'skripsi', 'portfolio', 'profile', 'about'
 ]);
 

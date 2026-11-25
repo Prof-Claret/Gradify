@@ -152,6 +152,8 @@ test('settings can be updated and affect public config', async () => {
   const before = await adminFetch('/api/admin/settings');
   assert.equal(before.res.status, 200);
   assert.equal(before.data.settings.site_name, 'Gradify');
+  assert.equal(before.data.settings.telegram_enabled, '1');
+  assert.equal(before.data.telegram.configured, false);
 
   const update = await adminFetch('/api/admin/settings', {
     method: 'PUT',
@@ -159,11 +161,13 @@ test('settings can be updated and affect public config', async () => {
       site_name: 'Gradify Kampus',
       registration_enabled: false,
       maintenance_mode: true,
+      telegram_enabled: false,
       default_target_gpa: '3.75'
     })
   });
   assert.equal(update.res.status, 200);
   assert.equal(update.data.settings.site_name, 'Gradify Kampus');
+  assert.equal(update.data.settings.telegram_enabled, '0');
 
   const config = await jsonFetch('/api/config');
   assert.equal(config.data.config.site_name, 'Gradify Kampus');
@@ -184,7 +188,7 @@ test('settings can be updated and affect public config', async () => {
 
   await adminFetch('/api/admin/settings', {
     method: 'PUT',
-    body: JSON.stringify({ registration_enabled: true, maintenance_mode: false })
+    body: JSON.stringify({ registration_enabled: true, maintenance_mode: false, telegram_enabled: true })
   });
 
   const defaultGpa = await jsonFetch('/api/auth/register', {

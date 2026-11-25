@@ -5,14 +5,27 @@
 const express = require('express');
 const path = require('node:path');
 const fs = require('node:fs');
+
+/* Muat .env sebelum modul lain membaca process.env (Node 22). */
+const ENV_PATH = path.join(__dirname, '..', '.env');
+if (fs.existsSync(ENV_PATH)) {
+  try {
+    process.loadEnvFile(ENV_PATH);
+  } catch (err) {
+    console.warn(`[env] Gagal memuat .env: ${err.message}`);
+  }
+}
+
 const { DB_PATH } = require('./db');
 const { router: authRoutes } = require('./routes/auth');
 const academicsRoutes = require('./routes/academics');
 const notesRoutes = require('./routes/notes');
 const lifeRoutes = require('./routes/life');
 const adminRoutes = require('./routes/admin');
+const telegramRoutes = require('./routes/telegram');
 const { getPublicConfig } = require('./utils/settings');
 const { getCampusLogoMap } = require('./utils/campusLogos');
+const { startTelegram } = require('./utils/telegram');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -25,6 +38,7 @@ app.use('/api/academics', academicsRoutes);
 app.use('/api/notes', notesRoutes);
 app.use('/api/life', lifeRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/telegram', telegramRoutes);
 
 /* Public app configuration (branding, registration, maintenance) */
 app.get('/api/config', (req, res) => res.json({ config: getPublicConfig() }));
@@ -145,4 +159,5 @@ app.listen(PORT, () => {
   console.log(`  ➜  Dashboard admin:     http://localhost:${PORT}/admin`);
   console.log(`  ➜  Database:            ${DB_PATH} (SQLite)`);
   console.log(`  © 2026 Gradify — Built for Academic & Educational Excellence`);
+  startTelegram();
 });
